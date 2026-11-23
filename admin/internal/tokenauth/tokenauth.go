@@ -5,10 +5,15 @@
 //
 // Entry syntax, entries separated by ';' or newlines:
 //
-//	name:sha256hex:scopes[:expires]
+//	name:sha256hex:scopes[:expires][:options]
 //
 // scopes are scope names or the presets read, write, admin, joined with '+'. expires is a
 // date (valid through the end of that day, UTC) or an RFC 3339 time; omit it for no expiry.
+//
+// options restrict the names and topics the token may touch: comma-separated key=value
+// pairs, prefix=<name prefix> and topics=<topic root>, for example prefix=nm-,topics=nm/.
+// They come last; when there is no expiry the expiry field may be left empty
+// (name:hash:scopes::prefix=nm-) or omitted (name:hash:scopes:prefix=nm-).
 package tokenauth
 
 import (
@@ -53,6 +58,8 @@ type Entry struct {
 	Hash      [sha256.Size]byte
 	Scopes    []string
 	ExpiresAt time.Time // zero means no expiry
+	// Restriction limits the names and topics the token may touch; zero means none.
+	Restriction auth.Restriction
 }
 
 // ParseEntries parses the MQTT_ADMIN_TOKENS value. Any problem is reported with the
@@ -73,7 +80,7 @@ func ParseEntries(raw string) ([]Entry, error) {
 		// first three fields can never contain one.
 		parts := strings.SplitN(field, ":", 4)
 		if len(parts) < 3 {
-			return nil, fmt.Errorf("%s: expected name:sha256:scopes[:expires]", where)
+			return nil, fmt.Errorf("%s: expected name:sha256:scopes[:expires][:options]", where)
 		}
 		name := strings.TrimSpace(parts[0])
 		if !namePattern.MatchString(name) {
@@ -100,16 +107,24 @@ func ParseEntries(raw string) ([]Entry, error) {
 		}
 
 		var expires time.Time
+		var restriction auth.Restriction
 		if len(parts) == 4 {
-			expires, err = parseExpiry(strings.TrimSpace(parts[3]))
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", where, err)
+			expirySpec, optionSpec := splitTail(parts[3])
+			if optionSpec != "" {
+				if restriction, err = parseOptions(optionSpec); err != nil {
+					return nil, fmt.Errorf("%s: %w", where, err)
+				}
+			}
+			if expirySpec != "" || optionSpec == "" {
+				if expires, err = parseExpiry(expirySpec); err != nil {
+					return nil, fmt.Errorf("%s: %w", where, err)
+				}
 			}
 		}
 
 		names[name] = true
 		hashes[digest] = name
-		entries = append(entries, Entry{Name: name, Hash: digest, Scopes: granted, ExpiresAt: expires})
+		entries = append(entries, Entry{Name: name, Hash: digest, Scopes: granted, ExpiresAt: expires, Restriction: restriction})
 		if len(entries) > maxEntries {
 			return nil, fmt.Errorf("at most %d tokens are supported", maxEntries)
 		}
@@ -205,7 +220,7 @@ func (a *Authenticator) Require(requiredScope string, next http.Handler) http.Ha
 			a.reject(w, r, http.StatusForbidden, "scope_missing", entry.Name)
 			return
 		}
-		principal := auth.Principal{Subject: "token:" + entry.Name, Scopes: append([]string(nil), entry.Scopes...)}
+		principal := auth.Principal{Subject: "token:" + entry.Name, Scopes: append([]string(nil), entry.Scopes...), Restriction: entry.Restriction}
 		next.ServeHTTP(w, r.WithContext(auth.WithPrincipal(r.Context(), principal)))
 	})
 }
@@ -247,4 +262,52 @@ func has(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// splitTail separates the optional expiry from the options in the fourth field. Options
+// are key=value pairs and an expiry never contains '=', so the options start at the first
+// segment that does; an RFC 3339 expiry keeps its own colons.
+func splitTail(tail string) (expiry, options string) {
+	tail = strings.TrimSpace(tail)
+	for i := 0; i <= len(tail); i++ {
+		if i == len(tail) || tail[i] == ':' {
+			continue
+		}
+		if i == 0 || tail[i-1] == ':' {
+			end := strings.IndexByte(tail[i:], ':')
+			segment := tail[i:]
+			if end >= 0 {
+				segment = tail[i : i+end]
+			}
+			if strings.Contains(segment, "=") {
+				return strings.TrimSpace(strings.TrimSuffix(tail[:i], ":")), strings.TrimSpace(tail[i:])
+			}
+		}
+	}
+	return tail, ""
+}
+
+// parseOptions parses comma-separated key=value restrictions: prefix and topics.
+func parseOptions(spec string) (auth.Restriction, error) {
+	var prefix, topics string
+	seen := map[string]bool{}
+	for _, pair := range strings.Split(spec, ",") {
+		key, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok || value == "" {
+			return auth.Restriction{}, fmt.Errorf("option %q must be key=value (keys: prefix, topics)", pair)
+		}
+		if seen[key] {
+			return auth.Restriction{}, fmt.Errorf("duplicate option %q", key)
+		}
+		seen[key] = true
+		switch key {
+		case "prefix":
+			prefix = value
+		case "topics":
+			topics = value
+		default:
+			return auth.Restriction{}, fmt.Errorf("unknown option %q (keys: prefix, topics)", key)
+		}
+	}
+	return auth.NewRestriction(prefix, topics)
 }

@@ -91,6 +91,7 @@ MQTT_ADMIN_TOKENS=ci:3f2a…c91:read:2027-01-31;ops:9b1c…e04:write;breakglass:
 | `sha256hex` | 64 hex characters: the hash of the token, **never the token itself** (the service rejects anything else) |
 | `scopes` | scope names or presets joined with `+` |
 | `expires` | optional. `YYYY-MM-DD` (valid through the end of that day, UTC) or an RFC 3339 time. Omit for no expiry |
+| `options` | optional, last. Comma-separated `key=value` restrictions: `prefix=<name prefix>` and `topics=<topic root>`. See *Restricted tokens* below |
 
 **Scopes and presets**
 
@@ -103,6 +104,22 @@ MQTT_ADMIN_TOKENS=ci:3f2a…c91:read:2027-01-31;ops:9b1c…e04:write;breakglass:
 `mqtt.roles.write` (create roles, edit their rules, give or take roles from clients) and `mqtt.roles.delete` change who may do what, so they are **not part of `write`**: a token configured as `write` before roles could be edited does not gain that power. Grant them on purpose, for example `write+mqtt.roles.write`.
 
 You can mix presets and single scopes: `read+mqtt.clients.delete`. `mqtt.server.read` also covers the statistics and the documentation routes.
+
+**Restricted tokens.** On a broker shared with other services, a token can be limited to the names and topics of one of them. Append options after the expiry (or after an empty expiry field):
+
+```dotenv
+# name:sha256:scopes[:expires][:options]
+nmb:9b1c…e04:mqtt.clients.read+mqtt.clients.write+mqtt.credentials.rotate+mqtt.clients.delete+mqtt.roles.read+mqtt.roles.write:2027-01-31:prefix=nm-,topics=nm/
+nmb2:9b1c…e05:write::prefix=nm-
+```
+
+- `prefix=nm-`: the token sees and manages only clients and roles whose name starts with `nm-`. List endpoints show only those (a client lists only its `nm-` roles). Reading, changing, deleting or assigning a client or role outside the prefix answers `404 not_found`, exactly like a missing name. *Creating* a client or role outside the prefix, or assigning a role outside it, answers `403 forbidden_name`.
+- `topics=nm/`: ACL topic filters the token adds (also in `POST /roles`) or removes must start with `nm/` followed by anything; wildcards below the root are fine (`nm/ns1/#`, `nm/+/status`). `#`, `+/...`, `nm` itself, other roots and `$` topics answer `403 forbidden_topic`. The root itself may not contain wildcards or start with `$`.
+- The two options are independent, but a token that can edit roles should carry both: with `prefix` alone it could still grant its roles access to every topic.
+- A restricted token does not see the broker-wide client count in `GET /server`.
+- Tokens without options behave exactly as before. Federated mode has no restrictions.
+
+`mqtt-admin token new --name nmb --scopes <scopes> --prefix nm- --topics nm/` prints the entry.
 
 **Use it** in the `Authorization` header:
 
@@ -207,7 +224,7 @@ Some actions are dangerous enough that a valid token should not be enough: issui
 | `POST /admin/api/clients/{username}/password` | `mqtt.credentials.rotate` | optional `{password}`, otherwise generated and returned once |
 | `DELETE /admin/api/clients/{username}` | `mqtt.clients.delete` | 204 |
 
-Errors are `{"error":"<code>"}`: `unauthorized` (401), `forbidden` (403), `protected_user` (403), `invalid_username`/`invalid_password`/`invalid_body`/`role_not_allowed` (400), `not_found` (404), `already_exists` (409), `broker_unavailable` (503), `too_many_failures` (429), and for roles: `invalid_role`/`invalid_acl`/`invalid_description`/`role_required` (400), `reserved_role`/`forbidden_topic` (403), `role_in_use` (409). Unmapped routes return 404/405 and never reach the broker. Usernames match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
+Errors are `{"error":"<code>"}`: `unauthorized` (401), `forbidden` (403), `protected_user` (403), `invalid_username`/`invalid_password`/`invalid_body`/`role_not_allowed` (400), `not_found` (404), `already_exists` (409), `broker_unavailable` (503), `too_many_failures` (429), and for roles: `invalid_role`/`invalid_acl`/`invalid_description`/`role_required` (400), `reserved_role`/`forbidden_topic`/`forbidden_name` (403), `role_in_use` (409). Unmapped routes return 404/405 and never reach the broker. Usernames match `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`.
 
 ## Configuration
 

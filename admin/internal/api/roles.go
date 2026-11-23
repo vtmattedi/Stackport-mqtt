@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vtmattedi/stackport-mqtt/admin/internal/auth"
 	"github.com/vtmattedi/stackport-mqtt/admin/internal/dynsec"
 )
 
@@ -153,10 +154,14 @@ func (s *server) listRoles(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, "list_roles", "", err)
 		return
 	}
+	res := restrictionOf(r)
 	out := make([]roleDTO, 0, len(roles))
 	assignable := []string{}
 	for _, role := range roles {
-		out = append(out, s.roleDTO(role, members[role.RoleName], false))
+		if !res.NameAllowed(role.RoleName) {
+			continue
+		}
+		out = append(out, s.roleDTO(role, visibleClients(res, members[role.RoleName]), false))
 		if s.isAssignable(role.RoleName) {
 			assignable = append(assignable, role.RoleName)
 		}
@@ -166,7 +171,7 @@ func (s *server) listRoles(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) getRole(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !validRoleName(w, name) {
+	if !validRoleName(w, name) || hidden(w, r, name) {
 		return
 	}
 	data, err := s.broker.Do(r.Context(), map[string]any{"command": "getRole", "rolename": name})
@@ -189,7 +194,7 @@ func (s *server) getRole(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, "get_role", name, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.roleDTO(payload.Role, members[name], true))
+	writeJSON(w, http.StatusOK, s.roleDTO(payload.Role, visibleClients(restrictionOf(r), members[name]), true))
 }
 
 type createRoleRequest struct {
@@ -203,7 +208,7 @@ type createRoleRequest struct {
 // never leaves a half-configured role that clients could be given.
 func (s *server) createRole(w http.ResponseWriter, r *http.Request) {
 	var req createRoleRequest
-	if !decode(w, r, &req) || !validRoleName(w, req.Name) || s.rejectReserved(w, req.Name) {
+	if !decode(w, r, &req) || !validRoleName(w, req.Name) || forbiddenName(w, r, req.Name) || s.rejectReserved(w, req.Name) {
 		return
 	}
 	if !validDescription(req.Description) {
@@ -221,6 +226,9 @@ func (s *server) createRole(w http.ResponseWriter, r *http.Request) {
 				status = http.StatusForbidden
 			}
 			writeError(w, status, code)
+			return
+		}
+		if forbiddenTopic(w, r, a.Topic) {
 			return
 		}
 	}
@@ -268,7 +276,7 @@ func (s *server) rollbackClient(r *http.Request, username string) {
 // ?force=true, because deleting it silently strips those clients of their access.
 func (s *server) deleteRole(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !validRoleName(w, name) || s.rejectReserved(w, name) {
+	if !validRoleName(w, name) || hidden(w, r, name) || s.rejectReserved(w, name) {
 		return
 	}
 	members, err := s.clientsByRole(r.Context())
@@ -314,7 +322,7 @@ func addACLCommand(role string, a ACLInput) map[string]any {
 
 func (s *server) addACL(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !validRoleName(w, name) || s.rejectReserved(w, name) {
+	if !validRoleName(w, name) || hidden(w, r, name) || s.rejectReserved(w, name) {
 		return
 	}
 	var a ACLInput
@@ -328,6 +336,9 @@ func (s *server) addACL(w http.ResponseWriter, r *http.Request) {
 		}
 		audit(r, "add_role_acl", name, "refused "+code+" "+a.Type+" "+a.Topic)
 		writeError(w, status, code)
+		return
+	}
+	if forbiddenTopic(w, r, a.Topic) {
 		return
 	}
 	if _, err := s.broker.Do(r.Context(), addACLCommand(name, a)); err != nil {
@@ -347,7 +358,7 @@ type removeACLRequest struct {
 // '#', which do not belong in a path, and many proxies drop DELETE bodies.
 func (s *server) removeACL(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !validRoleName(w, name) || s.rejectReserved(w, name) {
+	if !validRoleName(w, name) || hidden(w, r, name) || s.rejectReserved(w, name) {
 		return
 	}
 	var req removeACLRequest
@@ -356,6 +367,9 @@ func (s *server) removeACL(w http.ResponseWriter, r *http.Request) {
 	}
 	if !aclTypes[req.Type] || !validFilter(req.Topic) {
 		writeError(w, http.StatusBadRequest, "invalid_acl")
+		return
+	}
+	if forbiddenTopic(w, r, req.Topic) {
 		return
 	}
 	if _, err := s.broker.Do(r.Context(), map[string]any{
@@ -372,7 +386,7 @@ func (s *server) removeACL(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) assignRole(w http.ResponseWriter, r *http.Request) {
 	username, role := r.PathValue("username"), r.PathValue("role")
-	if !s.checkRoleChange(w, username, role) {
+	if !s.checkRoleChange(w, r, username, role) {
 		return
 	}
 	if _, err := s.broker.Do(r.Context(), map[string]any{
@@ -394,7 +408,7 @@ func (s *server) assignRole(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) unassignRole(w http.ResponseWriter, r *http.Request) {
 	username, role := r.PathValue("username"), r.PathValue("role")
-	if !s.checkRoleChange(w, username, role) {
+	if !s.checkRoleChange(w, r, username, role) {
 		return
 	}
 	if _, err := s.broker.Do(r.Context(), map[string]any{
@@ -408,8 +422,9 @@ func (s *server) unassignRole(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkRoleChange applies the guardrails shared by assigning and removing a role.
-func (s *server) checkRoleChange(w http.ResponseWriter, username, role string) bool {
-	if !validUsername(w, username) || !validRoleName(w, role) || s.rejectProtected(w, username) {
+func (s *server) checkRoleChange(w http.ResponseWriter, r *http.Request, username, role string) bool {
+	if !validUsername(w, username) || !validRoleName(w, role) || hidden(w, r, username) ||
+		forbiddenName(w, r, role) || s.rejectProtected(w, username) {
 		return false
 	}
 	if !s.isAssignable(role) {
@@ -440,4 +455,18 @@ func (s *server) rejectReserved(w http.ResponseWriter, role string) bool {
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// visibleClients drops usernames outside the caller's prefix.
+func visibleClients(res auth.Restriction, names []string) []string {
+	if res.Prefix == "" {
+		return names
+	}
+	var out []string
+	for _, n := range names {
+		if res.NameAllowed(n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }

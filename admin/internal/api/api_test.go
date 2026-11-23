@@ -319,7 +319,7 @@ func TestDocsDescribeEveryScopeRouteAndErrorCode(t *testing.T) {
 	codes := []string{"unauthorized", "forbidden", "protected_user", "invalid_username",
 		"role_not_allowed", "already_exists", "not_found", "broker_unavailable", "too_many_failures",
 		"role_required", "invalid_role", "reserved_role", "role_in_use", "invalid_acl",
-		"forbidden_topic", "invalid_description", "$CONTROL", "dynsec-admin", "mqtt.roles.write", "mqtt.roles.delete"}
+		"forbidden_topic", "forbidden_name", "prefix=", "topics=", "invalid_description", "$CONTROL", "dynsec-admin", "mqtt.roles.write", "mqtt.roles.delete"}
 
 	for _, lang := range []string{"en", "pt"} {
 		body := do(h, "GET", "/admin/api/docs/v1?lang="+lang, "all", "").Body.String()

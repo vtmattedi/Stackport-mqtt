@@ -169,7 +169,7 @@ Access is granted by Dynamic Security **roles**: lists of topic rules that you d
 
 ### Profiles
 
-A profile is an optional, deployment-specific bundle: extra roles in `scripts/profiles/<name>.sh` and an extra section appended to the served documentation (`MQTT_DOCS_PROFILE`). The only one shipped is `nightmare`, for the NightMare Network: a single trusted role `nmnw` with publish, subscribe and receive on `#`, because its topics are global and device-rooted and per-device ACLs cannot work. A generic deployment ignores profiles.
+A profile is an optional, deployment-specific bundle: extra roles in `scripts/profiles/<name>.sh` and an extra section appended to the served documentation (`MQTT_DOCS_PROFILE`). The only one shipped is `nightmare`, for the NightMare Network: the trusted role `nmnw` with publish, subscribe and receive on `#` (legacy: live devices still use global, device-rooted topics, where per-device ACLs cannot work) and `nm-backend` with the same on `nm/#`, the root of the namespaced topics `nm/<namespace>/...`. Per-namespace roles `nm-<ns>` (`nm/<ns>/#`) are created later by the NightMare backend through the admin API with a restricted token (`prefix=nm-`, `topics=nm/`; see `admin/README.md`), never by the profile. `nmnw` stays until every device has moved to namespaced topics, then is removed. A generic deployment ignores profiles.
 
 ## Initialize access from the StackPort terminal
 
@@ -185,7 +185,7 @@ Create the core role once (safe to repeat). Add a profile name to also create th
 
 ```sh
 sh /stackport-scripts/setup-roles.sh              # core role only
-sh /stackport-scripts/setup-roles.sh nightmare    # plus the nmnw role
+sh /stackport-scripts/setup-roles.sh nightmare    # plus the nmnw and nm-backend roles
 ```
 
 Create a user (gateway, device or service) with a role. Use a unique random password of at least 24 characters. The role is required, either as the second argument or through `MQTT_DEFAULT_ROLE`:

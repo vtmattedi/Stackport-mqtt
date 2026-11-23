@@ -13,6 +13,8 @@ import (
 type Principal struct {
 	Subject string
 	Scopes  []string
+	// Restriction limits which names and topics the caller may touch. Zero means none.
+	Restriction Restriction
 }
 
 // Authorizer wraps a handler so it only runs for a caller holding requiredScope.

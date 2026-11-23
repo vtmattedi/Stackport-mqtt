@@ -238,6 +238,8 @@ func TestCLIRejectsBadInput(t *testing.T) {
 		{"new", "--name", "Bad Name", "--scopes", "read"},
 		{"new", "--name", "ci", "--scopes", "nope"},
 		{"new", "--name", "ci", "--scopes", "read", "--expires", "soon"},
+		{"new", "--name", "ci", "--scopes", "read", "--topics", "#"},
+		{"new", "--name", "ci", "--scopes", "read", "--prefix", "-x"},
 	}
 	for _, args := range cases {
 		var out, errOut bytes.Buffer
@@ -265,5 +267,110 @@ func TestCLIHash(t *testing.T) {
 	}
 	if code := RunCLI([]string{"hash"}, strings.NewReader(""), &out, &errOut); code == 0 {
 		t.Fatal("no input must fail")
+	}
+}
+
+func TestParseEntriesOptionsAreBackwardCompatible(t *testing.T) {
+	h := Hash("mqa_options-token-0123456789012345")
+	cases := []struct {
+		spec    string
+		prefix  string
+		root    string
+		expires bool
+	}{
+		{"read", "", "", false},
+		{"read:2099-01-01", "", "", true},
+		{"read:2099-01-01T10:00:00+02:00", "", "", true},
+		{"write:prefix=nm-", "nm-", "", false},
+		{"write::prefix=nm-,topics=nm/", "nm-", "nm", false},
+		{"write:topics=nm/", "", "nm", false},
+		{"write:2099-01-01:prefix=nm-,topics=nm/", "nm-", "nm", true},
+		{"write:2099-01-01T10:00:00Z:prefix=nm-,topics=nm/", "nm-", "nm", true},
+		{"write:2099-01-01T10:00:00+02:00:topics=nm/", "", "nm", true},
+	}
+	for _, c := range cases {
+		entries, err := ParseEntries("t:" + h + ":" + c.spec)
+		if err != nil {
+			t.Errorf("%q: %v", c.spec, err)
+			continue
+		}
+		e := entries[0]
+		if e.Restriction.Prefix != c.prefix || e.Restriction.TopicRoot != c.root || e.ExpiresAt.IsZero() == c.expires {
+			t.Errorf("%q parsed as %+v expires=%v", c.spec, e.Restriction, e.ExpiresAt)
+		}
+	}
+}
+
+func TestParseEntriesRejectsBadOptions(t *testing.T) {
+	h := Hash("mqa_options-token-0123456789012345")
+	for _, spec := range []string{
+		"write:prefix=", "write:prefix=nm-,prefix=x-", "write:colour=red", "write:prefix=nm-,topics=#",
+		"write:topics=$SYS/", "write:topics=+/x", "write:prefix=-bad", "write:prefix=nm-,", "write:nonsense",
+		"write:2099-01-01:prefix", "write::", "write:2099-13-45:prefix=nm-",
+	} {
+		if _, err := ParseEntries("t:" + h + ":" + spec); err == nil {
+			t.Errorf("%q must be rejected", spec)
+		}
+	}
+}
+
+func TestFormatEntryRoundTripsOptions(t *testing.T) {
+	h := Hash("mqa_options-token-0123456789012345")
+	for _, expires := range []string{"", "2099-01-01", "2099-01-01T10:00:00+02:00"} {
+		entry := FormatEntry("t", h, "write", expires, optionSpec("nm-", "nm/"))
+		entries, err := ParseEntries(entry)
+		if err != nil {
+			t.Fatalf("%q: %v", expires, err)
+		}
+		if entries[0].Restriction.Prefix != "nm-" || entries[0].Restriction.TopicRoot != "nm" || entries[0].ExpiresAt.IsZero() != (expires == "") {
+			t.Errorf("%q: %+v", expires, entries[0])
+		}
+	}
+}
+
+func TestPrincipalCarriesTheRestriction(t *testing.T) {
+	token := "mqa_principal-token-0123456789012345"
+	entries, err := ParseEntries("t:" + Hash(token) + ":read:prefix=nm-,topics=nm/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got auth.Principal
+	h := New(entries).Require("mqtt.clients.read", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got, _ = auth.PrincipalFrom(r.Context())
+	}))
+	req := httptest.NewRequest("GET", "/x", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got.Restriction.Prefix != "nm-" || got.Restriction.TopicRoot != "nm" {
+		t.Fatalf("restriction lost: %+v", got)
+	}
+}
+
+func TestCLINewWithRestriction(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := RunCLI([]string{"new", "--name", "nmb", "--scopes", "mqtt.roles.write", "--prefix", "nm-", "--topics", "nm/", "--expires", "2099-12-31"},
+		strings.NewReader(""), &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	var entry string
+	lines := strings.Split(out.String(), "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "Add this entry") {
+			entry = strings.TrimSpace(lines[i+1])
+		}
+	}
+	entries, err := ParseEntries(entry)
+	if err != nil || entries[0].Restriction.Prefix != "nm-" || entries[0].Restriction.TopicRoot != "nm" || entries[0].ExpiresAt.IsZero() {
+		t.Fatalf("entry %q: %+v %v", entry, entries, err)
+	}
+	if !strings.Contains(out.String(), "Restricted to: prefix=nm-,topics=nm/") || strings.Contains(out.String(), "Warning") {
+		t.Errorf("output: %s", out.String())
+	}
+
+	out.Reset()
+	if RunCLI([]string{"new", "--name", "nmb", "--scopes", "read", "--prefix", "nm-"}, strings.NewReader(""), &out, &errOut) != 0 ||
+		!strings.Contains(out.String(), "Warning: no --topics") {
+		t.Errorf("a prefix without topics should warn: %s", out.String())
 	}
 }

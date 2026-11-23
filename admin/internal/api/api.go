@@ -170,16 +170,22 @@ func (s *server) listClients(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, "list_clients", "", errBadBrokerReply)
 		return
 	}
+	res := restrictionOf(r)
 	out := make([]clientDTO, 0, len(payload.Clients))
 	for _, c := range payload.Clients {
-		out = append(out, c.dto())
+		if !res.NameAllowed(c.Username) {
+			continue
+		}
+		dto := c.dto()
+		dto.Roles = visibleRoles(r, dto.Roles)
+		out = append(out, dto)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"clients": out})
 }
 
 func (s *server) getClient(w http.ResponseWriter, r *http.Request) {
 	username := r.PathValue("username")
-	if !validUsername(w, username) {
+	if !validUsername(w, username) || hidden(w, r, username) {
 		return
 	}
 	data, err := s.broker.Do(r.Context(), map[string]any{"command": "getClient", "username": username})
@@ -194,7 +200,9 @@ func (s *server) getClient(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, "get_client", username, errBadBrokerReply)
 		return
 	}
-	writeJSON(w, http.StatusOK, payload.Client.dto())
+	dto := payload.Client.dto()
+	dto.Roles = visibleRoles(r, dto.Roles)
+	writeJSON(w, http.StatusOK, dto)
 }
 
 type createRequest struct {
@@ -205,7 +213,7 @@ type createRequest struct {
 
 func (s *server) createClient(w http.ResponseWriter, r *http.Request) {
 	var req createRequest
-	if !decode(w, r, &req) || !validUsername(w, req.Username) {
+	if !decode(w, r, &req) || !validUsername(w, req.Username) || forbiddenName(w, r, req.Username) {
 		return
 	}
 	if s.protected[req.Username] {
@@ -223,7 +231,7 @@ func (s *server) createClient(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !validRoleName(w, role) {
+	if !validRoleName(w, role) || forbiddenName(w, r, role) {
 		return
 	}
 	if !s.isAssignable(role) {
@@ -269,7 +277,7 @@ func (s *server) setDisabled(disable bool) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		username := r.PathValue("username")
-		if !validUsername(w, username) || s.rejectProtected(w, username) {
+		if !validUsername(w, username) || hidden(w, r, username) || s.rejectProtected(w, username) {
 			return
 		}
 		if _, err := s.broker.Do(r.Context(), map[string]any{"command": command, "username": username}); err != nil {
@@ -287,7 +295,7 @@ type passwordRequest struct {
 
 func (s *server) rotatePassword(w http.ResponseWriter, r *http.Request) {
 	username := r.PathValue("username")
-	if !validUsername(w, username) || s.rejectProtected(w, username) {
+	if !validUsername(w, username) || hidden(w, r, username) || s.rejectProtected(w, username) {
 		return
 	}
 	var req passwordRequest
@@ -313,7 +321,7 @@ func (s *server) rotatePassword(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deleteClient(w http.ResponseWriter, r *http.Request) {
 	username := r.PathValue("username")
-	if !validUsername(w, username) || s.rejectProtected(w, username) {
+	if !validUsername(w, username) || hidden(w, r, username) || s.rejectProtected(w, username) {
 		return
 	}
 	if _, err := s.broker.Do(r.Context(), map[string]any{"command": "deleteClient", "username": username}); err != nil {
@@ -349,7 +357,7 @@ func (s *server) serverStatus(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
 			TotalCount int `json:"totalCount"`
 		}
-		if json.Unmarshal(data, &payload) == nil {
+		if json.Unmarshal(data, &payload) == nil && !restrictionOf(r).Active() {
 			status["clients"] = payload.TotalCount
 		}
 		status["dynsecReachable"] = true

@@ -26,7 +26,8 @@ type Config struct {
 
 	// AuthMode is how callers authenticate: ModeToken (default) or ModeFederated.
 	AuthMode string
-	// Tokens are the configured admin tokens (ModeToken only).
+	// Tokens are the admin tokens: MQTT_ADMIN_TOKENS in ModeToken, or the optional
+	// MQTT_ADMIN_SERVICE_TOKENS accepted next to the identity provider in ModeFederated.
 	Tokens []tokenauth.Entry
 
 	BrokerURL     string
@@ -126,6 +127,13 @@ func Load() (Config, error) {
 		}
 		cfg.Tokens = tokens
 	case ModeFederated:
+		// Optional static tokens for services (for example an app backend) next to the
+		// identity provider. Same entry format as MQTT_ADMIN_TOKENS.
+		tokens, err := tokenauth.ParseEntries(os.Getenv("MQTT_ADMIN_SERVICE_TOKENS"))
+		if err != nil {
+			return Config{}, fmt.Errorf("MQTT_ADMIN_SERVICE_TOKENS: %w", err)
+		}
+		cfg.Tokens = tokens
 		required["MW_IDENTITY_INTERNAL_BASE_URL"] = cfg.IdentityBaseURL
 		required["MW_IDENTITY_INTROSPECTION_CLIENT_SECRET"] = cfg.IdentityClientSecret
 	default:

@@ -41,7 +41,7 @@ Set `ADMIN_AUTH_MODE` in `secrets/admin-api.env`.
 | `token` (default) | you run the service on its own | static tokens you generate; only their hashes are configured | `MQTT_ADMIN_TOKENS` |
 | `federated` | you have an identity provider with token introspection, such as MW Identity | short-lived delegated tokens the provider issues per user and per action | `MW_IDENTITY_INTERNAL_BASE_URL`, `MW_IDENTITY_INTROSPECTION_CLIENT_SECRET` |
 
-Everything else is identical in both modes: the routes, the scopes, the guardrails, the audit log and the rate limit. A mode that is not selected is not loaded: `token` mode never contacts an identity provider, and `federated` mode ignores `MQTT_ADMIN_TOKENS`.
+Everything else is identical in both modes: the routes, the scopes, the guardrails, the audit log and the rate limit. A mode that is not selected is not loaded: `token` mode never contacts an identity provider, and `federated` mode ignores `MQTT_ADMIN_TOKENS` (it can take service tokens from `MQTT_ADMIN_SERVICE_TOKENS` instead, see below).
 
 ### Token mode (default)
 
@@ -153,6 +153,8 @@ MW_IDENTITY_INTROSPECTION_CLIENT_SECRET=<issued secret>
 
 The actor in the audit trail is the identity provider's `sub`. MattediWorks' setup, including the `mw-bff` facade and the scopes to register, is in the control plane repository's `docs/dev_docs/stackport-onboarding.md`, section 3b.
 
+**Service tokens.** A backend service that has no user session, such as an app that issues its own MQTT users, can hold a static token next to the identity provider. Put its entry in `MQTT_ADMIN_SERVICE_TOKENS`, in the same format as `MQTT_ADMIN_TOKENS` (generate it with `mqtt-admin token new`). A bearer token that starts with `mqa_` is checked only against these entries and is never sent to introspection; every other token goes to the identity provider as before. Give service tokens a `prefix=` and `topics=` restriction so they cannot touch users, roles or topics outside their own area. The audit actor is `token:<name>`.
+
 ## Step-up (strong authentication)
 
 Some actions are dangerous enough that a valid token should not be enough: issuing a credential, re-enabling a client, changing a password, deleting a client. The safeguard is "step-up": the person must have proved their identity again recently, for example with a passkey, before the action runs.
@@ -232,6 +234,7 @@ Errors are `{"error":"<code>"}`: `unauthorized` (401), `forbidden` (403), `prote
 |---|---|---|
 | `ADMIN_AUTH_MODE` | `token` | `token` or `federated` |
 | `MQTT_ADMIN_TOKENS` | none | token entries (token mode; required there) |
+| `MQTT_ADMIN_SERVICE_TOKENS` | none | optional service token entries accepted next to the identity provider (federated mode) |
 | `MW_IDENTITY_INTERNAL_BASE_URL`, `MW_IDENTITY_INTROSPECTION_CLIENT_SECRET` | none | required in federated mode |
 | `MW_IDENTITY_INTROSPECTION_CLIENT_ID`, `MW_IDENTITY_AUDIENCE` | `mw-mqtt` | federated mode |
 | `MW_IDENTITY_HTTP_TIMEOUT_SECONDS` | `5` | federated mode |

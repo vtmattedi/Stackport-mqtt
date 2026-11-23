@@ -103,16 +103,21 @@ func newAuthorizer(cfg config.Config) auth.Authorizer {
 			slog.Error("identity client", "error", err)
 			os.Exit(1)
 		}
-		return identity.NewAuthenticator(cfg.IdentityAudience, introspector)
+		logTokens(cfg.Tokens)
+		return tokenauth.WithServiceTokens(cfg.Tokens, identity.NewAuthenticator(cfg.IdentityAudience, introspector))
 	}
 
-	for _, t := range cfg.Tokens {
+	logTokens(cfg.Tokens)
+	return tokenauth.New(cfg.Tokens)
+}
+
+func logTokens(tokens []tokenauth.Entry) {
+	for _, t := range tokens {
 		slog.Info("admin token configured", "token", t.Name, "scopes", t.Scopes, "expires", expiry(t))
 		if t.ExpiresAt.IsZero() && canChange(t.Scopes) {
 			slog.Warn("admin token can change clients and never expires; consider an expiry date", "token", t.Name)
 		}
 	}
-	return tokenauth.New(cfg.Tokens)
 }
 
 func expiry(t tokenauth.Entry) string {

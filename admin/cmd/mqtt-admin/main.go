@@ -97,6 +97,11 @@ func main() {
 
 // newAuthorizer builds the authentication mode selected by ADMIN_AUTH_MODE.
 func newAuthorizer(cfg config.Config) auth.Authorizer {
+	if cfg.AdminKey != "" {
+		logTokens(cfg.Tokens)
+		slog.Info("MW Web Admin key configured")
+		return auth.WebAdmin(cfg.AdminKey, scopes.All(), tokenauth.New(cfg.Tokens))
+	}
 	if cfg.AuthMode == config.ModeFederated {
 		introspector, err := identity.NewClient(cfg.IdentityBaseURL, cfg.IdentityClientID, cfg.IdentityClientSecret, cfg.IdentityTimeout)
 		if err != nil {

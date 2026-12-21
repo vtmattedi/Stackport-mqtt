@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vtmattedi/stackport-mqtt/admin/internal/auth"
 	"github.com/vtmattedi/stackport-mqtt/admin/internal/tokenauth"
 )
 
@@ -29,6 +30,9 @@ type Config struct {
 	// Tokens are the admin tokens: MQTT_ADMIN_TOKENS in ModeToken, or the optional
 	// MQTT_ADMIN_SERVICE_TOKENS accepted next to the identity provider in ModeFederated.
 	Tokens []tokenauth.Entry
+	// AdminKey is the key MW Web Admin holds. When it is set, it replaces the identity
+	// provider, and tokens keep working next to it.
+	AdminKey string
 
 	BrokerURL     string
 	TLSServerName string
@@ -113,6 +117,12 @@ func Load() (Config, error) {
 
 	required := map[string]string{"MQTT_API_PASSWORD": cfg.APIPassword}
 
+	if raw := strings.TrimSpace(os.Getenv("ADMIN_API_KEY")); raw != "" {
+		if cfg.AdminKey, err = auth.ParseAdminKey(raw); err != nil {
+			return Config{}, err
+		}
+	}
+
 	cfg.AuthMode = strings.ToLower(get("ADMIN_AUTH_MODE", ModeToken))
 	switch cfg.AuthMode {
 	case ModeToken:
@@ -120,7 +130,7 @@ func Load() (Config, error) {
 		if err != nil {
 			return Config{}, fmt.Errorf("MQTT_ADMIN_TOKENS: %w", err)
 		}
-		if len(tokens) == 0 {
+		if len(tokens) == 0 && cfg.AdminKey == "" {
 			return Config{}, errors.New("ADMIN_AUTH_MODE=token (the default) needs at least one token in " +
 				"MQTT_ADMIN_TOKENS: generate one with `mqtt-admin token new`, or set ADMIN_AUTH_MODE=federated " +
 				"to authenticate with MW Identity instead")
@@ -134,8 +144,10 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("MQTT_ADMIN_SERVICE_TOKENS: %w", err)
 		}
 		cfg.Tokens = tokens
-		required["MW_IDENTITY_INTERNAL_BASE_URL"] = cfg.IdentityBaseURL
-		required["MW_IDENTITY_INTROSPECTION_CLIENT_SECRET"] = cfg.IdentityClientSecret
+		if cfg.AdminKey == "" {
+			required["MW_IDENTITY_INTERNAL_BASE_URL"] = cfg.IdentityBaseURL
+			required["MW_IDENTITY_INTROSPECTION_CLIENT_SECRET"] = cfg.IdentityClientSecret
+		}
 	default:
 		return Config{}, fmt.Errorf("invalid ADMIN_AUTH_MODE %q (use %q or %q)", cfg.AuthMode, ModeToken, ModeFederated)
 	}

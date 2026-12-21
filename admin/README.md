@@ -32,6 +32,10 @@ There is no UI in this service. Call the API directly, or build a UI on top of i
 
 `ADMIN_AUTH_MODE` is `token` unless you set it. If no token is configured the service refuses to start and says how to create one.
 
+## MW Web Admin
+
+Set `ADMIN_API_KEY` to 32 random bytes in base64url and give Web Admin the same value. It holds every scope, and Web Admin signs people in before it calls; the audit log records `web-admin:<subject>`. While the key is set, MW Identity is not needed and is not contacted, whatever `ADMIN_AUTH_MODE` says, and the static tokens of the selected mode keep working next to it. There is no step-up for Web Admin.
+
 ## Authentication modes
 
 Set `ADMIN_AUTH_MODE` in `secrets/admin-api.env`.
@@ -233,6 +237,7 @@ Errors are `{"error":"<code>"}`: `unauthorized` (401), `forbidden` (403), `prote
 | Variable | Default | Meaning |
 |---|---|---|
 | `ADMIN_AUTH_MODE` | `token` | `token` or `federated` |
+| `ADMIN_API_KEY` | none | the key MW Web Admin holds; see *MW Web Admin* |
 | `MQTT_ADMIN_TOKENS` | none | token entries (token mode; required there) |
 | `MQTT_ADMIN_SERVICE_TOKENS` | none | optional service token entries accepted next to the identity provider (federated mode) |
 | `MW_IDENTITY_INTERNAL_BASE_URL`, `MW_IDENTITY_INTROSPECTION_CLIENT_SECRET` | none | required in federated mode |

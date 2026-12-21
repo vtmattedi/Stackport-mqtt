@@ -12,7 +12,7 @@ import (
 func baseEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
-		"ADMIN_AUTH_MODE", "MQTT_ADMIN_TOKENS", "MW_IDENTITY_INTERNAL_BASE_URL",
+		"ADMIN_AUTH_MODE", "ADMIN_API_KEY", "MQTT_ADMIN_TOKENS", "MQTT_ADMIN_SERVICE_TOKENS", "MW_IDENTITY_INTERNAL_BASE_URL",
 		"MW_IDENTITY_INTROSPECTION_CLIENT_SECRET", "MQTT_AUTH_FAIL_LIMIT",
 		"MW_IDENTITY_HTTP_TIMEOUT_SECONDS",
 	} {
@@ -131,5 +131,23 @@ func TestTLSServerNameDefaultsToTheBrokerHost(t *testing.T) {
 	cfg, _ = Load()
 	if cfg.TLSServerName != "mqtt.example.org" {
 		t.Errorf("explicit name ignored: %q", cfg.TLSServerName)
+	}
+}
+
+func TestAdminKeyReplacesIdentityAndKeepsServiceTokens(t *testing.T) {
+	baseEnv(t)
+	t.Setenv("ADMIN_API_KEY", base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+	if _, err := Load(); err != nil {
+		t.Fatalf("the key alone is enough: %v", err)
+	}
+	t.Setenv("ADMIN_AUTH_MODE", "federated")
+	t.Setenv("MQTT_ADMIN_SERVICE_TOKENS", "app:"+tokenauth.Hash("t")+":read")
+	cfg, err := Load()
+	if err != nil || cfg.AdminKey == "" || len(cfg.Tokens) != 1 {
+		t.Fatalf("got %+v, %v", cfg, err)
+	}
+	t.Setenv("ADMIN_API_KEY", "change-me")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ADMIN_API_KEY") {
+		t.Fatalf("got %v", err)
 	}
 }
